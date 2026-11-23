@@ -832,13 +832,12 @@ _add(
     },
 )
 
-ARRAY_PATHS = frozenset(
-    {
-        "seat.slot_order",
-        "cabin.dialogue.passengers",
-        "sensing.cabin_camera.objects",
-    }
-)
+ARRAY_LABELS = {
+    "seat.slot_order": None,  # Protocol constant, omitted from observation text.
+    "cabin.dialogue.passengers": "对话乘员",
+    "sensing.cabin_camera.objects": "座舱识别对象",
+}
+ARRAY_PATHS = frozenset(ARRAY_LABELS)
 
 def _path_prefixes(paths: set[str]) -> frozenset[str]:
     prefixes: set[str] = set()
@@ -1095,12 +1094,13 @@ def render_leaf(path: str, value: JsonValue) -> str | None:
     if value is None or value == "" or value == []:
         return None
     if path in ARRAY_PATHS:
-        if path == "seat.slot_order":
+        label = ARRAY_LABELS[path]
+        if label is None:
             return None
         if path == "cabin.dialogue.passengers":
-            return f"对话乘员：{'、'.join(value)}"
+            return f"{label}：{'、'.join(value)}"
         objects = value
-        return "座舱识别对象：" + "、".join(
+        return f"{label}：" + "、".join(
             f"{item['object_class']}@{item['seat']}({item['confidence']})"
             for item in objects
         )

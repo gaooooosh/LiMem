@@ -6,13 +6,17 @@
 
 - 设备为 PC、机器人或车机等 Linux 端侧设备。
 - 原始输入格式复杂，进入记忆库前统一文本化。
-- Session 完成后运行Workflow1 v4，固定使用本地Qwen和CPU BERT，不要求实时抽取。巩固仍使用已有可配置LLM客户端。
+- Session 完成后运行 Workflow1，使用本地 Qwen 和 CPU BERT。巩固使用已有可配置 LLM 客户端。
 - 设备可以被多人共用。记忆按主体归属，不做主体间存储隔离。
 - 当前目标是验证最短主路径，不设计生产运维、重试和兼容机制。
 
 ## Workflow1 v4
 
 本分支迁入已验证的G + TCN + B + I主流程。G按必保槽或自由分支生成；TCN处理目标与实体提及；B仅在无必保动作时按来源文字决定是否清空；I收紧实体身份边界。HTTP写入和独立调用共用工厂，不增加重试或错误回退。Parser、EpisodeBuilder、MemoryStore、巩固、检索及鉴权保持原实现。来源、部署资产与验证边界见[Workflow1说明](../../docs/workflow1/README.md)。
+
+## Workflow1 长 Session
+
+原始 `records` 超过 10 条的车辆 Session 按动作分轮，10 条及以下按 v5 的完整 Episode 抽取。各动作轮次按原始编号读取完整 Record，再执行轮内预处理和抽取。同一条 Record 可以进入多个轮次。查询前文按当前动作所在位置限制读取范围。后续明确澄清的人名可以补入此前的记忆，保存原话和澄清两处 Evidence。确认取消结果时同时保留对应的取消指令。所有动作轮次合并后用完整 Episode 校验必保动作，HTTP 入口一次写入原 Session 及其记忆。[Workflow1 处理顺序](../../docs/workflow1/README.md)
 
 ## 分层
 
@@ -51,7 +55,7 @@ RawDataParser 面向一种来源 JSON 格式。它一次读取一个已经结束
 
 RawDataParser 不判断偏好、意图和长期记忆价值，也不删除已经生成的 Raw Event。
 
-EpisodeBuilder 读取 RawDataParser 输出的 SessionInput。它不删除 Raw Event，也不理解来源私有 JSON。当前把一个 Session 的全部 Raw Event 按来源顺序组织成一个 Episode，不使用 LLM、时间窗口或语义切分。Session 只有边界 Record 时，Episode 的 events 为空，MemoryItemExtractor 直接返回空结果。长 Session 如何生成多个 Episode 尚未设计。
+EpisodeBuilder 按来源顺序把收到的全部 Raw Event 组织成一个 Episode。Workflow1 先构造完整 Episode 供校验和写入使用。长 Session 分轮后，再为各轮构造抽取输入。Session 只有边界 Record 时，完整 Episode 的 events 为空，抽取结果为空。
 
 ## L1 Episode
 

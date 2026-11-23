@@ -84,6 +84,31 @@ class QwenLLMClient:
         result, _ = self.complete_json(system_prompt, user_prompt, output_model)
         return result
 
+    def complete_schema_messages(self, messages: list[dict], schema: dict,
+                                 *, trace_dir: Path) -> dict:
+        """Run one v6 task with its recorded examples and exact JSON schema."""
+        from jsonschema import validate
+        request = dict(model=self.settings.model, messages=messages,
+            temperature=self.settings.temperature, seed=self.settings.seed,
+            max_tokens=self.settings.max_tokens,
+            response_format={'type':'json_schema','json_schema':{
+                'name':'result','strict':True,'schema':schema}},
+            extra_body={'chat_template_kwargs':{'enable_thinking':False}})
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        _save_trace(trace_dir/'request.json', request)
+        try:
+            response = self._client.chat.completions.create(**request)
+            _save_trace(trace_dir/'response.json', response.model_dump(mode='json'))
+            if response.choices[0].finish_reason != 'stop':
+                raise ValueError('finish_reason=' + str(response.choices[0].finish_reason))
+            answer = json.loads(response.choices[0].message.content)
+            validate(answer, schema)
+            _save_trace(trace_dir/'answer.json', answer)
+            return answer
+        except Exception as error:
+            _save_trace(trace_dir/'error.json', {'type':type(error).__name__,'message':str(error)})
+            raise
+
     def build_json_request(
         self, system_prompt: str, user_prompt: str, output_model: type[BaseModel],
         *, model: str | None = None, logprobs: bool = False,

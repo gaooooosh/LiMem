@@ -69,7 +69,7 @@ def compose_action(record, subject, *, nature, previous):
         old = previous.get(path)
         if old and old['value'] is not None and old['value'] != '' and old['value'] != payload[path]:
             observations.append(label+'此前观测为'+render_payload_value(path,old['value']))
-            support.append(old['raw_event_id'])
+            support.append(old.get('operation_raw_event_id') or old['raw_event_id'])
     if code == 'media.pause' and not relations:
         relations.append(dict(predicate='暂停播放',target=None))
         clauses.append(relations[0]['predicate'])
@@ -81,7 +81,7 @@ def compose_action(record, subject, *, nature, previous):
                  entity_mentions=[],raw_event_ids=ids)]
 
 
-def compile_session(raw, required_subjects):
+def compile_session(raw, required_subjects, *, cite_prior_operations=False):
     from .source_contract import reviewed_nature
     positions={record['record_id']:i for i,record in enumerate(raw['records'])}
     pool, compiled = {}, {}
@@ -95,6 +95,16 @@ def compile_session(raw, required_subjects):
                     for claim in claims:
                         claim['raw_event_ids']=sorted(claim['raw_event_ids'],key=positions.__getitem__)
                     compiled[rid]=claims
+        written_fields = set()
+        if cite_prior_operations and rid in compiled:
+            payload = flatten_and_validate(record['trigger']['payload'], location='compiled operation payload')
+            written_fields.update(action_fields(record['trigger']['relatedAction'], payload))
         for path,value in flatten_and_validate(record['device_tree'],location='source observation').items():
-            pool[path]={'value':value,'raw_event_id':rid}
+            old = pool.get(path)
+            operation_id = None
+            if path in written_fields:
+                operation_id = rid
+            elif cite_prior_operations and old is not None and old['value'] == value:
+                operation_id = old.get('operation_raw_event_id')
+            pool[path]={'value':value,'raw_event_id':rid,'operation_raw_event_id':operation_id}
     return compiled

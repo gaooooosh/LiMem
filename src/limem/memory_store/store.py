@@ -21,6 +21,7 @@ from pydantic import (
 
 from limem.episode_builder import EpisodeInput
 from limem.memory_item_extractor import ExtractionItem, L2Result
+from limem.memory_item_extractor.action_rounds import uses_action_rounds
 from limem.raw_data_parser import RawEvent, SessionInput
 
 from .models import (
@@ -896,6 +897,7 @@ class MemoryStore:
     ) -> WriteResult:
         session_events = {event.raw_event_id: event for event in session.raw_events}
         episode_event_ids = {event.raw_event_id for event in episode.events}
+        normalize_titles = uses_action_rounds(session.record_count)
         written: list[WriteItem] = []
 
         for position, item in enumerate(result.items):
@@ -944,10 +946,30 @@ class MemoryStore:
                 if all(index in bound_indexes for index, relation in enumerate(item.relations)
                        if relation.target == text)
             }
+            confirmed_mentions = {}
+            for reference in item.mention_bindings:
+                entity = self.get_entity(reference.entity_id)
+                if entity.canonical_entity_id != entity.id or not {'Person','Place'} & set(entity.types):
+                    raise ValueError('mention binding must identify an existing canonical Person or Place')
+                if reference.text not in item.entity_mentions:
+                    raise ValueError('mention binding must identify an extracted name')
+                if 'Place' in entity.types:
+                    source_text = '\n'.join([item.statement, item.condition or '',
+                                             *(relation.predicate for relation in item.relations)])
+                    if reference.text != entity.name or reference.text not in source_text:
+                        raise ValueError('place mention binding requires the complete confirmed name in the claim')
+                elif item.statement.count(reference.text) != 1:
+                    raise ValueError('mention binding must identify one extracted name occurrence')
+                if not set(reference.raw_event_ids) <= set(item.raw_event_ids):
+                    raise ValueError('mention binding sources must be included in Evidence')
+                confirmed_mentions[reference.text] = reference.entity_id
             for mention in item.entity_mentions:
                 if mention in fully_bound_targets:
                     continue
-                entity_id = self._resolve_placeholder(episode.episode_id, mention)
+                if mention in confirmed_mentions:
+                    entity_refs.append(EntityRef(text=mention, entity_id=confirmed_mentions[mention]))
+                    continue
+                entity_id = self._resolve_placeholder(episode.episode_id, mention, normalize_title=normalize_titles)
                 if mention in item.local_person_aliases:
                     aliases = item.local_person_aliases[mention]
                     if aliases is None:
@@ -1152,9 +1174,18 @@ class MemoryStore:
             if binding.raw_event_id not in item.raw_event_ids:
                 raise ValueError('subject binding source must belong to Evidence')
             event = session_events[binding.raw_event_id]
-            if (event.actor != item.subject or event.actor_ref != binding.source_ref
-                    or event.actor in {'驾驶员', '助手', '系统'} or event.action is None):
-                raise ValueError('subject binding does not match the primary source actor')
+            if binding.basis == 'operator':
+                if (event.actor != item.subject or event.actor_ref != binding.source_ref
+                        or event.actor in {'驾驶员', '助手', '系统'} or event.action is None):
+                    raise ValueError('subject binding does not match the primary source actor')
+            else:
+                from limem.memory_item_extractor.source_speakers import read_speaker_source
+                speaker = read_speaker_source(event.raw_payload, event.user_ref)
+                query = event.raw_payload['device_tree'].get('cabin', {}).get('dialogue', {}).get('query')
+                if (not query or speaker['role'] != item.subject
+                        or speaker['source_ref'] != binding.source_ref or speaker['seat'] != binding.seat
+                        or speaker['seat'] == 'seat.row1.left'):
+                    raise ValueError('subject binding does not match the source speaker')
             matches = set()
             if binding.source_ref is not None:
                 for entity in self.list_entities():
@@ -1200,7 +1231,10 @@ class MemoryStore:
         )
         return entity_id
 
-    def _resolve_placeholder(self, episode_id: str, text: str) -> str:
+    def _resolve_placeholder(self, episode_id: str, text: str, *, normalize_title: bool = False) -> str:
+        if (normalize_title and len(text) > 2 and text.startswith("《") and text.endswith("》")
+                and text.count("《") == text.count("》") == 1):
+            text = text[1:-1]
         name = f"{episode_id}中的{text}"
         row = self._connection.execute(
             """

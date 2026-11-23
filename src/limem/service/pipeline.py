@@ -14,10 +14,13 @@ from limem.consolidator import (
 )
 from limem.episode_builder import EpisodeBuilder
 from limem.memory_item_extractor import MemoryItemExtractor
+from limem.memory_item_extractor.action_rounds import uses_action_rounds
 from limem.memory_item_extractor.contact_references import (
     ContactReferenceInput, ContactReferenceResolver, ReferenceHistory,
 )
+from limem.memory_item_extractor.object_references import ObjectReferenceInput, ObjectReferenceResolver
 from limem.memory_item_extractor.person_references import resolve_person_references
+from limem.memory_item_extractor.workflow import Workflow1Extractor
 from limem.memory_store import (
     EmbeddingValidationError,
     MemoryStore,
@@ -191,12 +194,13 @@ class MemoryServicePipeline:
 
     def __init__(
         self,
-        extractor: MemoryItemExtractor,
+        extractor: Workflow1Extractor | MemoryItemExtractor,
         embedding_client: _EmbeddingClient,
         retrieval_settings: RetrievalSettings,
         llm_client: _JSONClient,
         *,
         reference_resolver: ContactReferenceResolver | None = None,
+        round_reference_resolver: ObjectReferenceResolver | None = None,
     ) -> None:
         self._parser = VehicleRawDataParser()
         self._episode_builder = EpisodeBuilder()
@@ -205,6 +209,7 @@ class MemoryServicePipeline:
         self._retrieval_settings = retrieval_settings
         self._llm_client = llm_client
         self._reference_resolver = reference_resolver
+        self._round_reference_resolver = round_reference_resolver
 
     def validate_session(self, raw_session: JsonValue | None) -> SessionInput:
         """Strictly parse one Session without calling later pipeline stages."""
@@ -249,13 +254,18 @@ class MemoryServicePipeline:
                 raise WriteStageError("episode_build", exc) from exc
 
             try:
+                rounds = isinstance(self._extractor, Workflow1Extractor) and uses_action_rounds(session.record_count)
+                entities = store.list_entities() if rounds or self._reference_resolver is not None else []
+                options = {"known_entities": [entity.model_dump(mode="json") for entity in entities]} if rounds else {}
                 result = self._extractor.extract(
                     episode, claim_episode=build_vehicle_claim_episode(session, episode),
                     user_ref=raw_session["user_id"], raw_session=raw_session,
+                    **options,
                 )
-                if self._reference_resolver is not None:
-                    entities = store.list_entities()
-                    result = self._reference_resolver.resolve(ContactReferenceInput(
+                resolver = self._round_reference_resolver if rounds else self._reference_resolver
+                if resolver is not None:
+                    reference_input = ObjectReferenceInput if rounds else ContactReferenceInput
+                    result = resolver.resolve(reference_input(
                         raw_session=raw_session, episode=episode, result=result,
                         history=ReferenceHistory(entities, store.list_memory_items()),
                     ))

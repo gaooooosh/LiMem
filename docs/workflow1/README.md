@@ -1,10 +1,32 @@
-# Workflow1 v5 人物指代修订
+# Workflow1 显式记忆抽取
 
 默认模型为 Qwen3-1.7B，准入模型为独立的 BERT v4。
 
 ## 输入、输出与处理
 
-输入为完整车辆Session。Parser、EpisodeBuilder和车辆状态池沿用仓库已有实现。写入入口将原始Session、完整Episode、差分主张视图和稳定用户引用传给同一工厂。
+输入为完整车辆 Session。程序按原始 `records` 数组决定抽取路径，Session 边界 Record 也计入原始条数。超过 10 条进入动作分轮，10 条及以下使用原有 v5 抽取路径。两条路径将输出合并到原 Session 一次写入。
+
+### 长 Session
+
+~~~mermaid
+flowchart LR
+    S[完整 Session] --> A[按动作划分原始 Record]
+    A --> E[逐轮还原完整 Record 并预处理]
+    E --> X[逐轮显式抽取]
+    S --> P[前文查询用的原始 Record]
+    X --> Q[缺少对象或原值时查询前文]
+    P --> Q
+    Q --> M[合并各轮并补充明确的人物澄清]
+    M --> W[校验必保动作并写入完整 Session]
+~~~
+
+分轮模块用请求、进展和结果判断动作边界。同一条 Record 可以支持多项动作，各轮保留原编号及前轮编号。每轮重新从原始记录构造差分视图。抽取已有主张缺少被指代的对象时，程序沿前轮编号查找当时已经出现的来源，也可以查阅此前未分轮的 Record。查到的原文加入该条记忆的 Evidence。确认取消结果时保留能够对应的取消指令。当前 Session 后文明确澄清先前人物称呼时，写入前补全姓名并保留两处来源。
+
+同一个 Session 的各轮输出合并后，使用完整 Episode 核对必保动作。程序再结合当前记忆库中的历史处理已经核实的人物或地点引用，统一写入 MemoryItem、Evidence 和 Entity。长 Session 的运行记录位于 `debug/workflow1-v5/<运行编号>/`，可查看 `rounds.json`、各轮的草稿与 `source-decisions.json`。
+
+### 10 条及以下的 Session
+
+写入入口将原始 Session、完整 Episode、差分主张视图和稳定用户引用传给 v5 抽取器。
 
 ```mermaid
 flowchart TD
@@ -89,6 +111,6 @@ uv sync --locked
 uv run pytest -q
 ```
 
-提交内测试使用独立合成小case：严格JSON与非思考参数、提示一致性、T仅修改空目标、原始来源与context保留，以及鉴权HTTP写入到G/TCN/B/I/MemoryStore。HTTP测试通过MockTransport固定模型响应，分别覆盖必保分支、自由分支保留及B清空；它们不宣称验证模型语义能力。
+提交内测试使用合成样例核对严格 JSON、模型参数、目标重构与来源保留。分轮测试核对 10 条和 11 条边界、共享 Record、前文时间范围和人物澄清。HTTP 测试用固定模型响应执行真实写入，检查原始 Session 完整保存、分轮 Evidence 保留原编号，以及再次提交同一 Session 时返回重复错误。
 
-研发侧用 hard 36 条和原 142 条保存的抽取结果核对本次迁移。此回放检查写入结果一致性。新鲜生成质量和独立数据上的泛化能力仍待验证。此前的 v4 迁移记录见 [MERGE-VALIDATION.md](MERGE-VALIDATION.md)。
+长 Session 接入时，通过 HTTP 写入入口使用真实的本地 Qwen3-1.7B 和 BERT v4 重跑 Mixed v10 的 12 条开发评测 Session。12 条全部写入成功，44 个动作轮次的 Record 成员与接入前一致。核对原始 Session 和来源编号，覆盖前轮媒体名、对应的取消指令和后续人物澄清。历史 v4 迁移记录见 [MERGE-VALIDATION.md](MERGE-VALIDATION.md)。

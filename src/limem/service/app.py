@@ -18,6 +18,7 @@ from limem.embedding_client import EmbeddingClient
 from limem.llm_client import LLMClient, QwenLLMClient
 from limem.memory_item_extractor.contact_references import ContactReferenceResolver
 from limem.memory_item_extractor.factory import create_workflow1_extractor
+from limem.memory_item_extractor.object_references import ObjectReferenceResolver
 from limem.memory_store import MemoryStore
 
 from .auth import (
@@ -210,6 +211,10 @@ def create_app(
         resolved_llm_client,
         reference_resolver=(
             ContactReferenceResolver(local_client, runtime.data_dir / "debug/workflow1-v5-references")
+            if workflow1_extractor is None else None
+        ),
+        round_reference_resolver=(
+            ObjectReferenceResolver(local_client, runtime.data_dir / "debug/workflow1-round-references")
             if workflow1_extractor is None else None
         ),
     )

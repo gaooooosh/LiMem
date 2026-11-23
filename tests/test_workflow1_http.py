@@ -1,4 +1,4 @@
-"""Synthetic cases for the real authenticated HTTP -> v5 -> store path."""
+"""Synthetic cases for authenticated Workflow1 writes."""
 import json
 from types import SimpleNamespace
 
@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from limem.llm_client.qwen import QwenLLMClient, QwenSettings
+from limem.memory_store import MemoryStore
 from limem.service.app import create_app
 from limem.service.config import ServiceSettings, RetrievalSettings
 
@@ -94,5 +95,99 @@ def test_http_write_uses_v5_and_preserves_branch_contract(tmp_path, monkeypatch,
             trace, = (settings(tmp_path).data_dir / "debug/workflow1-v5").iterdir()
             assert (trace / "l2result.json").is_file()
             assert (trace / "admission-decision.json").exists() is (not required)
+    finally:
+        local._client.close()
+
+
+def test_http_long_session_runs_actions_rounds_and_writes_one_complete_session(tmp_path, monkeypatch):
+    raw = raw_session(required=True)
+    operation = raw["records"][0]
+    for index in range(1, 11):
+        timestamp = f"2026-01-01T10:00:{index:02}+08:00"
+        raw["records"].append({
+            **operation,
+            "record_id": f"record-{index}",
+            "timestamp": timestamp,
+            "trigger": {
+                **operation["trigger"],
+                "startTime": timestamp,
+                "actor": "system",
+                "detail": "当前媒体音量仍为10。",
+                "relatedAction": "",
+            },
+        })
+    monkeypatch.setattr("limem.memory_item_extractor.workflow.BehaviorAdmission", object)
+    grouping_calls = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        schema = body.get("response_format", {}).get("json_schema", {})
+        name = schema.get("name")
+        properties = schema.get("schema", {}).get("properties", {})
+        if name == "result" and "归属" in properties:
+            grouping_calls.append(body)
+            output = {"归属": "新建", "阶段": "完成"}
+        elif name == "result" and "答案" in properties:
+            output = {"答案": "驾驶员将媒体音量调至10。"}
+        elif name == "SlottedResult":
+            output = {"required_claims": {"source_0__media_setVolume": [{
+                "relations": [{"predicate": "将媒体音量调至10", "target": None}],
+                "statement": "用户 test-user 将媒体音量调至10。",
+                "condition": None,
+                "entity_mentions": [],
+                "support_indices": [],
+            }]}, "additional_items": []}
+        elif name == "TargetKind":
+            output = {"kind": "parameter"}
+        elif name is None:
+            output = {"target": "10"}
+        else:
+            raise AssertionError((name, properties))
+        return httpx.Response(200, json={
+            "id": "synthetic", "created": 0, "object": "chat.completion", "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps(output, ensure_ascii=False),
+            }}],
+        })
+
+    monkeypatch.setattr("limem.llm_client.qwen.OpenAI", lambda **kwargs: openai.OpenAI(
+        **kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+    ))
+    local = QwenLLMClient(QwenSettings(
+        base_url="http://127.0.0.1:8001/v1", model="qwen", temperature=0.0,
+        max_tokens=4096, timeout_seconds=120.0, seed=0,
+    ))
+    try:
+        runtime = settings(tmp_path)
+        app = create_app(runtime, llm_client=ConsolidationClient(), embedding_client=Embedding(), qwen_client=local)
+        with TestClient(app) as client:
+            issued = client.post("/v1/admin/api-keys", headers={"X-API-Key": "synthetic-admin"},
+                                 json={"name": "synthetic"})
+            assert issued.status_code == 201, issued.text
+            headers = {"X-API-Key": issued.json()["api_key"]}
+            bank = client.post("/v1/limem", headers=headers, json={"name": "synthetic", "source_format": "vehicle_session_v1"})
+            assert bank.status_code == 201, bank.text
+            url = f"/v1/limem/{bank.json()['memory_bank_id']}/sessions"
+            written = client.post(url, headers=headers, json=raw)
+            assert written.status_code == 200, written.text
+            assert written.json()["memory_items_created"] == 1
+            assert len(grouping_calls) == 1
+            trace, = (runtime.data_dir / "debug/workflow1-v5").iterdir()
+            [round_] = json.loads((trace / "rounds.json").read_bytes())
+            assert round_["members"] == ["record-0"]
+            assert (trace / "T0/l2result.json").is_file()
+            duplicate = client.post(url, headers=headers, json=raw)
+            assert duplicate.status_code == 409, duplicate.text
+
+        [database] = [path for path in runtime.data_dir.rglob("*.db") if path.name != "service.db"]
+        store = MemoryStore(database)
+        try:
+            assert store.get_source_session(raw["session_id"]).raw_session_json == raw
+            [item] = store.list_memory_items()
+            [evidence] = store.get_direct_evidence(item.id)
+            assert evidence.source_session_id == raw["session_id"]
+            assert evidence.raw_event_ids == ["record-0"]
+        finally:
+            store.close()
     finally:
         local._client.close()

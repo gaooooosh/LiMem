@@ -24,6 +24,9 @@ _Avoid_: RawDataParser, semantic segmenter, L2 extractor
 EpisodeBuilder 输出的粗粒度原始数据窗口，也是 L2 一次抽取的输入。它由带 Raw Event 引用的 Context、可选 Action 和 Required Action 列表组成。Episode membership 不表示一次发生或一组共同 Evidence。
 _Avoid_: Session, semantic event, Evidence
 
+**动作轮次**:
+Workflow1 在长 Session 中按同一次动作的请求、进展和结果组织的 Record 集合。每轮保存动作、原始 Record 编号及前轮编号。同一条 Record 可以支持多个动作轮次。此前资料可供补全当前记忆，其原始来源随该记忆写入 Evidence。
+
 **Required Action**:
 来源结构化字段确认、L2 必须保留的一次非系统主体动作。它固定引用 Raw Event、subject、actor 和 action code。Required Action 只决定动作必须进入至少一条 Extraction Item，不替代 LLM 生成开放语义字段。
 _Avoid_: preference, inferred intent, fallback MemoryItem

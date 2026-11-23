@@ -10,7 +10,7 @@ from pydantic import JsonValue
 
 from .models import SessionInput
 from .vehicle_protocol import (
-    FIELD_RULES, flatten_and_validate, render_leaf, render_payload_value,
+    ARRAY_LABELS, FIELD_RULES, flatten_and_validate, render_leaf, render_payload_value,
 )
 
 if TYPE_CHECKING:
@@ -33,7 +33,9 @@ SEMANTIC_PATHS = (
 _LABEL_COUNTS = Counter(rule.label for rule in FIELD_RULES.values())
 
 
-def _label(path: str) -> str:
+def _label(path: str) -> str | None:
+    if path in ARRAY_LABELS:
+        return ARRAY_LABELS[path]
     label = FIELD_RULES[path].label
     return label if _LABEL_COUNTS[label] == 1 else f'{label}（{path}）'
 
@@ -59,16 +61,19 @@ def build_vehicle_claim_episode(
         leaves = flatten_and_validate(record['device_tree'], location='state projection')
         differences = []
         for path, value in leaves.items():
+            label = _label(path)
+            if label is None:
+                continue
             old = pool.get(path)
             if old is not None and (type(old['value']) is not type(value) or old['value'] != value):
                 differences.append(
-                    f"{_label(path)}：{render_payload_value(path, old['value'])} → "
+                    f"{label}：{render_payload_value(path, old['value'])} → "
                     f"{render_payload_value(path, value)}"
                     f"（前值来源：{old['raw_event_id']}，{old['time']}）"
                 )
             elif old is None and pool:
                 differences.append(
-                    f'{_label(path)}：首次观测 {render_payload_value(path, value)}'
+                    f'{label}：首次观测 {render_payload_value(path, value)}'
                 )
         semantics = [_observation(p, leaves[p]) for p in SEMANTIC_PATHS
                      if p in leaves and leaves[p] is not None and leaves[p] != '']
